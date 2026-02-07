@@ -1,0 +1,216 @@
+import numpy as np
+
+from finesse.components.general import Connector
+from finesse.components.workspace import ConnectorWorkspace
+from finesse.components.node import NodeDirection, NodeType
+from finesse.parameter import model_parameter
+
+
+class FilterWorkspace(ConnectorWorkspace):
+    pass
+
+
+@model_parameter("gain", "Gain", 1, 0)
+class ZPKNodeActuator(Connector):
+    def __init__(self, name, mechanical_node, gain=1, z=[], p=[], k=1):
+        super().__init__(name)
+
+        if mechanical_node.type is not NodeType.MECHANICAL:
+            raise Exception("Actuation must be on a mechanical node.")
+
+        self.gain = gain
+        self.z = z
+        self.p = p
+        self.k = k
+
+        self.__node = mechanical_node
+
+        self._add_port("p1", NodeType.ELECTRICAL)
+        self.p1._add_node("i", NodeDirection.INPUT)
+
+        self._add_port("mech", NodeType.MECHANICAL)
+        self.mech._add_node("actuation", None, mechanical_node)
+
+        self._register_node_coupling("P1_ACT", self.p1.i, mechanical_node)
+
+    def _get_workspace(self, sim):
+        if sim.is_audio:
+            refill = sim.model.fsig.f.is_changing or any(
+                p.is_changing for p in self.parameters
+            )
+            ws = FilterWorkspace(self, sim, refill)
+            ws.set_fill_fn(self.fill)
+            ws.frequencies = sim.electrical_frequencies[self.p1.i].frequencies
+            return ws
+        else:
+            return None
+
+    def fill(self, ws):
+        for _ in ws.frequencies:
+            # Assumes only couples to first mech frequency
+            with ws.sim.component_edge_fill3(
+                ws.owner_id, ws.connections.P1_ACT_idx, _.index, 0,
+            ) as mat:
+                mat[:] = ws.values.gain
+
+
+@model_parameter("gain", "Gain", 1, 0)
+class Amplifier(Connector):
+    def __init__(self, name, gain=1):
+        super().__init__(name)
+        self.gain = gain
+
+        self._add_port("p1", NodeType.ELECTRICAL)
+        self.p1._add_node("i", NodeDirection.INPUT)
+
+        self._add_port("p2", NodeType.ELECTRICAL)
+        self.p2._add_node("o", NodeDirection.OUTPUT)
+
+        self._register_node_coupling("P1_P2", self.p1.i, self.p2.o)
+
+    def _get_workspace(self, sim):
+        if sim.is_audio:
+            refill = sim.model.fsig.f.is_changing or any(
+                p.is_changing for p in self.parameters
+            )
+            ws = FilterWorkspace(self, sim, refill)
+            ws.set_fill_fn(self.fill)
+            ws.frequencies = sim.electrical_frequencies[self.p1.i].frequencies
+            return ws
+        else:
+            return None
+
+    def fill(self, ws):
+        for _ in ws.frequencies:
+            with ws.sim.component_edge_fill3(
+                ws.owner_id, ws.connections.P1_P2_idx, 0, 0,
+            ) as mat:
+                mat[:] = ws.values.gain
+
+    def eval(self, f):
+        return float(self.gain)
+
+
+@model_parameter("gain", "Gain", 1, 0)
+class Filter(Connector):
+    def __init__(self, name, gain=1):
+        super().__init__(name)
+        self.gain = gain
+
+        self._add_port("p1", NodeType.ELECTRICAL)
+        self.p1._add_node("i", NodeDirection.INPUT)
+
+        self._add_port("p2", NodeType.ELECTRICAL)
+        self.p2._add_node("o", NodeDirection.OUTPUT)
+
+        self._register_node_coupling("P1_P2", self.p1.i, self.p2.o)
+
+    def _get_workspace(self, sim):
+        if sim.is_audio:
+            refill = sim.model.fsig.f.is_changing or any(
+                p.is_changing for p in self.parameters
+            )
+            ws = FilterWorkspace(self, sim, refill)
+            ws.set_fill_fn(self.fill)
+            ws.frequencies = sim.electrical_frequencies[self.p1.i].frequencies
+            return ws
+        else:
+            return None
+
+    def fill(self, ws):
+        Hz = self.eval(ws.sim.model_data.fsig)
+
+        for _ in ws.frequencies:
+            with ws.sim.component_edge_fill3(
+                ws.owner_id, ws.connections.P1_P2_idx, 0, 0,
+            ) as mat:
+                mat[:] = Hz
+
+    def bode_plot(self, f=None, return_axes=False):
+        """
+        Plots Bode for this filter.
+
+        Parameters
+        ----------
+        f : optional
+            Frequencies to plot for in Hz (Not radians)
+
+        Returns
+        -------
+        axis : Matplotlib axis for plot if return_axes=True
+        """
+        import matplotlib.pyplot as plt
+        import scipy
+
+        if f is not None:
+            w = 2 * np.pi * f
+        else:
+            w = None
+
+        w, mag, phase = scipy.signal.bode(self.sys)
+
+        fig, axs = plt.subplots(2, 1, sharex=True)
+        axs[0].semilogx(w / 2 / np.pi, mag)
+        axs[0].set_ylabel("Amplitude [dB]")
+
+        axs[1].semilogx(w / 2 / np.pi, phase)
+        axs[1].set_xlabel("Frequency [Hz]")
+        axs[1].set_ylabel("Phase [Deg]")
+
+        fig.suptitle(f"Bode plot for {self.name}")
+
+        if return_axes:
+            return axs
+
+
+@model_parameter("gain", "Gain", 1, 0)
+class ZPKFilter(Filter):
+    def __init__(self, name, z, p, k, *, gain=1):
+        super().__init__(name, gain)
+
+        self.z = z
+        self.p = p
+        self.k = k
+
+    @property
+    def sys(self):
+        return (self.z, self.p, self.k)
+
+    def eval(self, f):
+        import scipy.signal as signal
+
+        return (
+            float(self.gain)
+            * signal.freqs_zpk(self.z, self.p, self.k, 2 * np.pi * f)[1]
+        )
+
+
+@model_parameter("gain", "Gain", 1, 0)
+class ButterFilter(ZPKFilter):
+    def __init__(self, name, order, btype, frequency, *, gain=1, analog=True):
+        import scipy.signal as signal
+
+        zpk = signal.butter(
+            order,
+            2 * np.pi * np.array(frequency),
+            btype=btype,
+            analog=analog,
+            output="zpk",
+        )
+        super().__init__(name, *zpk, gain=gain)
+
+
+@model_parameter("gain", "Gain", 1, 0)
+class Cheby1Filter(ZPKFilter):
+    def __init__(self, name, order, rp, btype, frequency, *, gain=1, analog=True):
+        import scipy.signal as signal
+
+        zpk = signal.cheby1(
+            order,
+            rp,
+            2 * np.pi * np.array(frequency),
+            btype=btype,
+            analog=analog,
+            output="zpk",
+        )
+        super().__init__(name, *zpk, gain=gain)

@@ -1,0 +1,135 @@
+## GitLab CI configuration.
+
+# The quay igwn image was suggested by Duncan Macleod (https://chat.ligo.org/ligo/pl/j7dsz1m9zbdkupro8t8zkeyswh)
+# and is directly derived from the Miniconda3 image provided by the makers of conda.
+image: quay.io/igwn/base:conda
+
+stages:
+  - build
+  - test
+  - docs
+  - deploy
+
+# Build and install Finesse in conda environment.
+build/conda:
+  stage: build
+  needs: []
+  script:
+    - apt update
+    - apt install -y build-essential
+    # Create the environment using the definition file and store it locally so we can pass it to
+    # other jobs.
+    - conda env create -f environment.yml -p .env
+    - source activate ./.env  # Needs to be "source", not "conda".
+    - python --version
+    - pip install .
+  artifacts:
+    paths:
+      - .env
+
+test/functional:
+  stage: test
+  needs:
+    - build/conda
+  before_script:
+    - source activate ./.env  # Needs to be "source", not "conda".
+    - pip install -r requirements-test.txt
+  script:
+    - pytest tests/functional
+
+test/validation:
+  stage: test
+  needs:
+    - build/conda
+  before_script:
+    - source activate ./.env  # Needs to be "source", not "conda".
+    - pip install -r requirements-test.txt
+  script:
+    - pytest tests/validation
+
+test/validation/best:
+ stage: test
+ needs: []
+ script:
+   - apk add --update ca-certificates openssl && update-ca-certificates
+   - wget --no-check-certificate https://agentx20.sr.bham.ac.uk:8080/static/scripts/brumsofttes_unsafe_certcheck.sh
+   - chmod +x brumsofttes_unsafe_certcheck.sh
+   - ./brumsofttes_unsafe_certcheck.sh -s https://best.sr.bham.ac.uk:8080 -u 1 -t 46 -g $CI_COMMIT_SHA
+
+# Test coverage report generation. The report is used to show coverage details in merge request diff
+# views. See https://docs.gitlab.com/ee/user/project/merge_requests/test_coverage_visualization.html.
+# Some configuration here also based on https://github.com/lpsinger/ligo.skymap/blob/master/.gitlab-ci.yml.
+#
+# Note that this doesn't take the artifacts from build/conda because creating coverage report
+# involves rebuilding the Cython extensions with special flags anyway.
+test/coverage:
+  stage: test
+  needs: []
+  script:
+    - apt update
+    - apt install -y build-essential
+    # Create the environment using the definition file and store it locally so we can pass it to
+    # other jobs.
+    - conda env create -n finesse-coverage -f environment.yml
+    - source activate finesse-coverage  # Needs to be "source", not "conda".
+    - python --version
+    - pip install -e .  # Install editable mode so in-place pyx files are picked up by coverage.
+    - pip install -r requirements-test.txt
+    - pip install coverage==4.5  # Needed until bug with Cython is fixed: Can't use latest version due to Cython bug: https://github.com/cython/cython/issues/3515
+    # Build Cython extensions with coverage support.
+    - make clean
+    - make coverage
+    # Run all tests and generate Cobertura XML formatted coverage report.
+    - pytest --cov=finesse --cov-config=setup.cfg --cov-report=xml tests
+    # Generate human readable coverage report.
+    - pycobertura show coverage.xml -f html -o coverage.html  # HTML report saved as artifact.
+    - pycobertura show coverage.xml  # Necessary so the GitLab CI regex picks up the total.
+  coverage: '/^TOTAL\s+.*\s+(\d+\.?\d*)%/'  # Regex to allow GitLab to extract and display coverage.
+  artifacts:
+    paths:
+      - coverage.html
+    reports:
+      # Displays coverage in MR diffs.
+      cobertura: coverage.xml
+
+# Build docs.
+# Note that this doesn't take the artifacts from build/conda because building docs involves
+# calling the main build scripts again anyway.
+docs/html:
+  stage: docs
+  needs: []
+  script:
+    - apt update
+    - apt install -y build-essential
+    # Create the environment using the definition file and store it locally so we can pass it to
+    # other jobs.
+    - conda env create -n finesse-docs -f environment.yml
+    - source activate finesse-docs  # Needs to be "source", not "conda".
+    - python --version
+    - pip install .
+    - pip install -r requirements-doc.txt
+    - cd docs
+    - make html
+    - cd ..
+  artifacts:
+    paths:
+      - docs/build/html/
+
+# Publish the documentation only for changes to master.
+#
+# Useful reading:
+#   https://git.ligo.org/lscsoft/example-ci-project/wikis/automatically-produce-documentation
+#   https://wiki.ligo.org/viewauth/DASWG/GitLigoOrg#Accessing_GitLab_Pages
+pages:
+  stage: deploy
+  only:
+    - master
+  needs:
+    - docs/html
+    - test/coverage
+  script:
+    - mv docs/build/html public
+    - mv coverage.html public/coverage.html
+  artifacts:
+    paths:
+      - public

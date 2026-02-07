@@ -1,0 +1,86 @@
+import numpy as np
+
+from finesse.detectors.general import Detector
+from finesse.detectors.compute.gaussian import BPDetectorWorkspace, BeamProperty
+from finesse.utilities import refractive_index
+
+
+class BeamPropertyDetector(Detector):
+    """Probe for detecting the properties of a beam at a given node.
+
+    Parameters
+    ----------
+    name : str
+        Name of newly created detector.
+
+    prop : str or :class:`.BeamProperty`
+        The property of the beam to detect.
+
+    node : :class:`.OpticalNode`
+        Node to read output from.
+
+    direction : str, optional; default: 'x'
+        Plane to detect in - 'x' for tangential, 'y' for sagittal.
+    """
+
+    def __init__(self, name, prop, node, direction="x"):
+        if isinstance(prop, str):
+            conv = {
+                "w": BeamProperty.SIZE,
+                "w0": BeamProperty.WAISTSIZE,
+                "z": BeamProperty.DISTANCE,
+                "zr": BeamProperty.RAYLEIGH,
+                "gouy": BeamProperty.GOUY,
+                "div": BeamProperty.DIVERGENCE,
+                "rc": BeamProperty.ROC,
+                "q": BeamProperty.Q,
+            }
+            if prop.casefold() not in conv:
+                raise ValueError(
+                    f"Unrecognised property: {prop}, expected "
+                    f"one of: {list(conv.keys())}"
+                )
+            prop = conv[prop.casefold()]
+
+        if prop == BeamProperty.Q:
+            dtype = np.complex128
+            units = ""
+        else:
+            dtype = np.float64
+            if prop == BeamProperty.GOUY or prop == BeamProperty.DIVERGENCE:
+                units = "radians"
+            else:
+                units = "m"
+
+        property_to_label = {
+            BeamProperty.SIZE: "Beam size",
+            BeamProperty.WAISTSIZE: "Beam waist-size",
+            BeamProperty.DISTANCE: "Distance to beam waist",
+            BeamProperty.RAYLEIGH: "Rayleigh range",
+            BeamProperty.GOUY: "Gouy phase",
+            BeamProperty.DIVERGENCE: "Divergence angle",
+            BeamProperty.ROC: "Beam radius of curvature",
+            BeamProperty.Q: "Beam parameter",
+        }
+        label = property_to_label[prop]
+
+        Detector.__init__(self, name, node, dtype=dtype, unit=units, label=label)
+        self.__prop = prop
+        self.direction = direction
+
+    @property
+    def needs_fields(self):
+        return False
+
+    @property
+    def detecting(self):
+        """The property of the beam which is being detected.
+
+        :getter: Returns the detected property (read-only).
+        """
+        return self.__prop
+
+    def _get_workspace(self, sims):
+        ws = BPDetectorWorkspace(self, sims)
+        ws.nr = refractive_index(self.node) or 1.0
+        return ws

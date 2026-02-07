@@ -1,0 +1,97 @@
+"""Custom exception types raised by different Finesse functions and class methods."""
+
+
+class FinesseException(Exception):
+    """The exception type which gets raised upon a Finesse failure.
+
+    This identifies whether the current session is interactive or not, and consequently sets the
+    level of verbosity. This can be overridden by calling :meth:`finesse.show_tracebacks` with
+    ``True``.
+    """
+
+    def __init__(self, message, **kwargs):
+        from .environment import is_interactive, TracebackHandler
+
+        if is_interactive() and not TracebackHandler().show_tb:
+            head = "\t(use finesse.tb() to see the full traceback)\n"
+        else:
+            head = "\n"
+        message = head + str(message)
+        super().__init__(message, **kwargs)
+
+    def _render_traceback_(self):
+        """ use custom traceback in IPython/Jupyter"""
+        from .environment import TracebackHandler
+
+        tb = TracebackHandler()
+        tb.store_tb()
+        return tb.get_stb()
+
+
+class ComponentNotConnected(FinesseException):
+    pass
+
+
+class ParameterLocked(FinesseException):
+    pass
+
+
+class NodeException(FinesseException):
+    """Exception associated with :class:`.Node` related run-time errors.
+
+    Objects of type `NodeException` store the error message as well as an optional reference to the
+    node(s) which caused the exception to be raised.
+
+    Parameters
+    ----------
+    message : str
+        The error message.
+
+    node : :class:`.Node`, optional
+        A reference to the offending node(s), defaults to `None`. This can be a single node or a
+        sequence of nodes.
+    """
+
+    def __init__(self, message, node=None):
+        super().__init__(message)
+        self.__node = node
+
+    @property
+    def node(self):
+        """The node(s) responsible for raising this exception instance.
+
+        :getter: Returns the node(s) (either a single :class:`.Node` object
+                 or a sequence of these objects) responsible for the exception
+                 (read-only).
+        """
+        return self.__node
+
+
+class BeamTraceException(FinesseException):
+    pass
+
+
+class TotalReflectionError(FinesseException):
+    """Exception indicating total reflection of a beam at a component when performing beam tracing.
+
+    Parameters
+    ----------
+    message : str
+        The error message.
+
+    from_node, to_node : :class:`.Node`
+        References to the offending source and target nodes, respectively.
+    """
+
+    def __init__(self, message, from_node=None, to_node=None):
+        super().__init__(message)
+        self.__from_node = from_node
+        self.__to_node = to_node
+
+    @property
+    def coupling(self):
+        """The tuple of (from, to) nodes responsible for the total reflection error.
+
+        :getter: Returns the nodes responsible for the exception (read-only).
+        """
+        return (self.__from_node, self.__to_node)

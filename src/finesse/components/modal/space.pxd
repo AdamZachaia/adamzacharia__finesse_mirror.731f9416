@@ -1,0 +1,76 @@
+from finesse.cmatrix cimport SubCCSView, SubCCSView1DArray, SubCCSView2DArray
+from finesse.knm cimport KnmMatrix
+from finesse.cymath cimport complex_t
+from finesse.simulations.base cimport frequency_info_t, ModelData
+from finesse.simulations cimport BaseSimulation
+from finesse.components.workspace cimport ConnectorWorkspace, FillFuncWrapper
+from finesse.element cimport BaseCValues
+
+from finesse.cyexpr cimport (
+    cy_expr,
+    cy_expr_new,
+    cy_expr_init,
+    cy_expr_free,
+    cy_expr_eval,
+)
+
+from cpython.ref cimport PyObject
+
+import numpy as np
+cimport numpy as np
+
+cdef struct space_connections:
+    PyObject** P1i_P2o
+    PyObject** P2i_P1o # 1D array of SubCCSViews
+
+
+cdef class SpaceConnections:
+    cdef public:
+        int P1i_P2o_idx
+        int P2i_P1o_idx
+        int SIGPHS_P1o_idx
+        int SIGPHS_P2o_idx
+    cdef readonly:
+        SubCCSView1DArray P1i_P2o
+        SubCCSView1DArray P2i_P1o
+        SubCCSView2DArray SIGPHS_P1o
+        SubCCSView2DArray SIGPHS_P2o
+    cdef:
+        space_connections ptrs
+
+
+cdef class SpaceValues(BaseCValues):
+    cdef public:
+        double L
+        double nr
+        double gouy_x
+        double gouy_y
+
+
+cdef class SpaceWorkspace(ConnectorWorkspace):
+    cdef public:
+        # Indices (in sim._c_node_info and sim.trace) of nodes
+        Py_ssize_t P1i_id
+        Py_ssize_t P1o_id
+        Py_ssize_t P2i_id
+        Py_ssize_t P2o_id
+
+        # ABCD matrix view (note same for all couplings)
+        double[:, ::1] abcd
+    cdef:
+        SpaceConnections sc
+        SpaceValues sv
+
+        # Only element B of ABCD matrix can change, store pointer
+        # to compiled changing expression for this element here
+        cy_expr* sym_abcd_B
+
+        complex_t* couplings
+
+    cpdef compile_abcd_cy_exprs(self)
+    cpdef update_parameter_values(self)
+
+
+cdef object c_space_fill(ConnectorWorkspace cws)
+
+cdef int set_gouy_phase(SpaceWorkspace ws) except -1

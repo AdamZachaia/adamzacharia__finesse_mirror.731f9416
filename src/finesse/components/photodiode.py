@@ -1,0 +1,205 @@
+"""
+A components sub-module containing classes for detecting power at
+a physical point in a configuration.
+"""
+
+import numpy as np
+
+import finesse
+from finesse.components.general import Connector, borrows_nodes
+from finesse.components.node import NodeDirection, NodeType
+from finesse.components.workspace import ConnectorWorkspace
+from finesse.parameter import model_parameter
+
+
+class PhotodiodeWorkspace(ConnectorWorkspace):
+    pass
+
+
+@borrows_nodes()
+@model_parameter("qeff", "Quantum efficiency", 1, 0)
+class Photodiode(Connector):
+    def __init__(self, name, optical_node=None, *, qeff=1):
+        super().__init__(name)
+        self.qeff = qeff
+        self._add_port("p1", NodeType.OPTICAL)
+
+        if optical_node is not None:
+            port = optical_node.port
+            other_node = tuple(o for o in port.nodes if o is not optical_node)[0]
+
+            self.p1._add_node("i", None, optical_node)
+            self.p1._add_node("o", None, other_node)
+        else:
+            self.p1._add_node("i", NodeDirection.INPUT)
+            self.p1._add_node("o", NodeDirection.OUTPUT)
+
+        self._add_port("DC", NodeType.ELECTRICAL)
+        self.DC._add_node("o", NodeDirection.OUTPUT)
+
+        self._register_node_coupling("P1i_DC", self.p1.i, self.DC.o)
+
+    @property
+    def optical_node(self):
+        if self.p1.i.component != self:
+            return self.p1.i
+
+    def _get_workspace(self, sim):
+        if sim.is_audio:
+            ws = PhotodiodeWorkspace(self, sim, True)
+            ws.I = np.eye(sim.nhoms, dtype=np.complex128)
+            ws.set_fill_fn(self._fill_matrix)
+            ws.frequencies = sim.electrical_frequencies[self.DC.o].frequencies
+            return ws
+        else:
+            return None
+
+    def _fill_matrix(self, ws):
+        """
+        Computing E.conj() * upper + E * lower.conj()
+        """
+        for freq in ws.sim.frequencies:
+            # Get the carrier HOMs for this frequency
+            E = ws.sim.DC.get_DC_out(self.p1.i, freq.audio_carrier_index)
+            # is_lower_sb = freq.audio_order < 0
+            for efreq in ws.frequencies:
+                with ws.sim.component_edge_fill3(
+                    ws.owner_id, ws.connections.P1i_DC_idx, freq.index, efreq.index,
+                ) as mat:
+                    mat[:] = E.conjugate() * ws.values.qeff
+
+
+@borrows_nodes()
+@model_parameter("qeff", "Quantum efficiency", 1, 0)
+@model_parameter("f", "Frequency", None, 0)
+@model_parameter("phase", "Phase", 0, 0)
+class Photodiode1Demod(Connector):
+    def __init__(self, name, optical_node, *, f=None, phase=0, qeff=1):
+        super().__init__(name)
+        self.f = f
+        self.phase = phase
+        self.qeff = qeff
+        port = optical_node.port
+        other_node = tuple(o for o in port.nodes if o is not optical_node)[0]
+
+        self._add_port("p1", NodeType.OPTICAL)
+        self.p1._add_node("i", None, optical_node)
+        self.p1._add_node("o", None, other_node)
+
+        self._add_port("I", NodeType.ELECTRICAL)
+        self.I._add_node("o", NodeDirection.OUTPUT)
+        self._add_port("Q", NodeType.ELECTRICAL)
+        self.Q._add_node("o", NodeDirection.OUTPUT)
+
+        self._register_node_coupling("P1i_I", self.p1.i, self.I.o)
+        self._register_node_coupling("P1i_Q", self.p1.i, self.Q.o)
+
+    def _get_workspace(self, sim):
+        if sim.is_audio:
+            ws = PhotodiodeWorkspace(self, sim, True)
+            ws.set_fill_fn(self._fill_matrix)
+            ws.frequencies = sim.electrical_frequencies[self.I.o].frequencies
+            ws.dc_node_id = sim.DC.node_id(self.p1.i)
+            return ws
+        else:
+            return None
+
+    def _fill_matrix(self, ws):
+        # 1/2 from demod gain
+        factorI = (
+            -1  # ddb - can't see why we need this minus sign.
+            # Makes us match up with pd2 in v2 and v3 though
+            * ws.values.qeff
+            * ws.sim.model_data.EPSILON0_C
+            * 0.5
+            * np.exp(-1j * ws.values.phase * finesse.constants.DEG2RAD)
+        )
+        # cfactorI = factorI.conjugate()
+
+        # factorQ = 1j * factorI
+        # cfactorQ = factorQ.conjugate()
+
+        for f1 in ws.sim.DC.frequencies:
+            for f2 in ws.sim.DC.frequencies:
+                df = f1.f - f2.f
+                if df == ws.values.f or -df == ws.values.f:
+                    with ws.sim.component_edge_fill3(
+                        ws.owner_id,
+                        ws.connections.P1i_I_idx,
+                        ws.sim.DC.frequency_info[f2.index]["audio_lower_index"],
+                        0,
+                    ) as mat:
+                        mat[:] = 0
+
+                    with ws.sim.component_edge_fill3(
+                        ws.owner_id,
+                        ws.connections.P1i_I_idx,
+                        ws.sim.DC.frequency_info[f2.index]["audio_upper_index"],
+                        0,
+                    ) as mat:
+                        mat[:] = 0
+
+                    with ws.sim.component_edge_fill3(
+                        ws.owner_id,
+                        ws.connections.P1i_Q_idx,
+                        ws.sim.DC.frequency_info[f2.index]["audio_lower_index"],
+                        0,
+                    ) as mat:
+                        mat[:] = 0
+
+                    with ws.sim.component_edge_fill3(
+                        ws.owner_id,
+                        ws.connections.P1i_Q_idx,
+                        ws.sim.DC.frequency_info[f2.index]["audio_upper_index"],
+                        0,
+                    ) as mat:
+                        mat[:] = 0
+
+        for f1 in ws.sim.DC.frequencies:
+            for f2 in ws.sim.DC.frequencies:
+                df = f1.f - f2.f
+                if df == -ws.values.f:
+                    with ws.sim.component_edge_fill3(
+                        ws.owner_id,
+                        ws.connections.P1i_I_idx,
+                        ws.sim.DC.frequency_info[f2.index]["audio_lower_index"],
+                        0,
+                    ) as mat:
+                        for k in range(ws.sim.DC.model_data.num_HOMs):
+                            car = ws.sim.DC.get_DC_out(self.p1.i, f1.index, k)
+                            # This will apply a conjugation internally as it's
+                            # a lower SB connection
+                            mat[:][k] += factorI.conjugate() * car
+
+                    with ws.sim.component_edge_fill3(
+                        ws.owner_id,
+                        ws.connections.P1i_I_idx,
+                        ws.sim.DC.frequency_info[f1.index]["audio_upper_index"],
+                        0,
+                    ) as mat:
+                        for k in range(ws.sim.DC.model_data.num_HOMs):
+                            car = ws.sim.DC.get_DC_out(self.p1.i, f2.index, k)
+                            mat[:][k] += factorI.conjugate() * car.conjugate()
+
+                if df == ws.values.f:
+                    with ws.sim.component_edge_fill3(
+                        ws.owner_id,
+                        ws.connections.P1i_I_idx,
+                        ws.sim.DC.frequency_info[f2.index]["audio_lower_index"],
+                        0,
+                    ) as mat:
+                        for k in range(ws.sim.DC.model_data.num_HOMs):
+                            car = ws.sim.DC.get_DC_out(self.p1.i, f1.index, k)
+                            # This will apply a conjugation internally as it's
+                            # a lower SB connection
+                            mat[:][k] += factorI * car
+
+                    with ws.sim.component_edge_fill3(
+                        ws.owner_id,
+                        ws.connections.P1i_I_idx,
+                        ws.sim.DC.frequency_info[f1.index]["audio_upper_index"],
+                        0,
+                    ) as mat:
+                        for k in range(ws.sim.DC.model_data.num_HOMs):
+                            car = ws.sim.DC.get_DC_out(self.p1.i, f2.index, k)
+                            mat[:][k] += factorI * car.conjugate()
